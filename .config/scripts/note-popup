@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Ensure homebrew bins are available (tmux popups get a minimal PATH)
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+# --- Config ---
+VAULT_DIR="$HOME/Documents/Vault"
+TEMPLATE_REL="templates/inbox.md"
+
+# --- Colour helpers (safe tput wrapping) ---
+bold=$(   tput bold 2>/dev/null   || true)
+blue=$(   tput setaf 4 2>/dev/null || true)
+green=$(  tput setaf 2 2>/dev/null || true)
+yellow=$( tput setaf 3 2>/dev/null || true)
+cyan=$(   tput setaf 6 2>/dev/null || true)
+reset=$(  tput sgr0 2>/dev/null   || true)
+
+# --- Helpers ---
+create_note() {
+    local vault="$1"
+    local subdir="$2"
+    local title="$3"
+
+    local snake_title
+    snake_title=$(echo "$title" \
+        | tr '[:upper:]' '[:lower:]' \
+        | sed 's/  */_/g; s/[^a-z0-9_]//g')
+
+    local date_str
+    date_str=$(date +%Y-%m-%d)
+
+    local filename="${date_str}_${snake_title}.md"
+    local filepath="${VAULT_DIR}/${vault}/${subdir}/${filename}"
+
+    mkdir -p "$(dirname "$filepath")"
+
+    local template_path="${VAULT_DIR}/${vault}/${TEMPLATE_REL}"
+
+    if [[ -f "$template_path" ]] && python3 -c "
+import sys
+tmpl = open(sys.argv[1]).read()
+tmpl = tmpl.replace('{{title}}', sys.argv[2])
+tmpl = tmpl.replace('{{date}}', sys.argv[3])
+tmpl = tmpl.replace('{{vault}}', sys.argv[4])
+open(sys.argv[5], 'w').write(tmpl)
+" "$template_path" "$title" "$date_str" "$vault" "$filepath" 2>/dev/null; then
+        : # template applied
+    else
+        cat > "$filepath" <<- TEMPLATE
+---
+title: $title
+date: $date_str
+vault: $vault
+tags: [inbox]
+---
+
+# $title
+
+## Related Notes
+TEMPLATE
+    fi
+
+    echo "$filepath"
+}
+
+# --- Open nvim from the correct vault dir ---
+cd_to_vault() {
+    local path="$1"
+    local dir
+    dir=$(dirname "$path")
+    case "$dir" in
+        "$VAULT_DIR/personal"*) cd "$VAULT_DIR/personal" ;;
+        "$VAULT_DIR/work"*)     cd "$VAULT_DIR/work" ;;
+        "$VAULT_DIR/Mally"*)    cd "$VAULT_DIR/Mally" ;;
+        *)                      cd "$VAULT_DIR" ;;
+    esac
+}
+
+# ====================
+#        INPUT FLOWS
+# ====================
+
+# Stores: PICKED_VAULT, NOTE_TITLE
+PICKED_VAULT=""
+NOTE_TITLE=""
+
+new_note_input() {
+    local vault="work"
+    local title=""
+    USE_TMUX_WINDOW=false
+
+    printf "\n  ${blue}${bold}New Note${reset}\n"
+    printf "  ${blue}────────${reset}\n"
+
+    local saved_stty
+    saved_stty=$(stty -g 2>/dev/null)
+    stty raw -echo 2>/dev/null || true
+
+    printf "  Vault: ${bold}%s${reset}  [TAB toggle]\r\n" "$vault"
+    printf "  ${cyan}Enter${reset}=popup  ${cyan}Ctrl+O${reset}=window\r\n"
+    printf "  Title: "
+
+    while true; do
+        byte=$(dd bs=1 count=1 2>/dev/null)
+
+        if [[ "$byte" == $'\t' ]]; then
+            if [[ "$vault" == "work" ]]; then vault="personal"; else vault="work"; fi
+            printf "\e[2A\r  Vault: ${bold}%s${reset}  [TAB toggle]\r\n" "$vault"
+            printf "  ${cyan}Enter${reset}=popup  ${cyan}Ctrl+O${reset}=window\r\n"
+            printf "  Title: %s" "$title"
+
+        elif [[ "$byte" == $'\r' ]]; then
+            printf "\r\n"
+            break
+
+        elif [[ "$byte" == $'\x0f' ]]; then
+            # Ctrl+O — open in new tmux window
+            USE_TMUX_WINDOW=true
+            printf "\r\n"
+            break
+
+        elif [[ "$byte" == $'\177' || "$byte" == $'\b' ]]; then
+            if [[ -n "$title" ]]; then
+                title="${title%?}"
+                printf "\b \b"
+            fi
+
+        else
+            ascii=$(printf '%d' "'$byte" 2>/dev/null || echo 0)
+            if [[ "$ascii" -ge 32 && "$ascii" -le 126 ]]; then
+                title+="$byte"
+                printf '%s' "$byte"
+            fi
+        fi
+    done
+
+    stty "$saved_stty" 2>/dev/null || true
+
+    if [[ -z "$title" ]]; then
+        printf "  Quit (no title).\r\n"
+        exit 0
+    fi
+
+    PICKED_VAULT="$vault"
+    NOTE_TITLE="$title"
+    echo
+}
+
+daily_note_input() {
+    printf "\n  ${blue}${bold}Daily Note${reset}\n"
+    printf "  ${blue}───────────${reset}\n"
+    printf "  ${cyan}(personal vault)${reset}\n\n"
+
+    PICKED_VAULT="personal"
+
+    printf "  Title: "
+    read -r NOTE_TITLE
+    echo
+}
+
+# ====================
+#        MAIN
+# ====================
+
+if [[ ! -t 0 ]]; then
+    echo "note-popup: must be run from a terminal (use display-popup -E)" >&2
+    exit 1
+fi
+
+printf "\n"
+printf "         ${blue}${bold}Notes${reset}\n"
+printf "  ${yellow}n${reset}  New Note\n"
+printf "  ${yellow}s${reset}  Search files\n"
+printf "  ${yellow}g${reset}  Grep content\n"
+printf "  ${yellow}d${reset}  Daily\n"
+printf "  ${yellow}q${reset}  Exit\n"
+printf "\n"
+printf "  Choose: "
+read -n1 choice
+echo
+
+# Consume leftover newline
+read -r -t 0.01 _ 2>/dev/null || true
+
+case "$choice" in
+    n|N)
+        new_note_input
+
+        if [[ -z "$NOTE_TITLE" ]]; then
+            echo "  No title entered."
+            sleep 1
+            exit 0
+        fi
+
+        filepath=$(create_note "$PICKED_VAULT" "Inbox" "$NOTE_TITLE")
+        cd_to_vault "$filepath"
+        if [[ "$USE_TMUX_WINDOW" == "true" ]]; then
+            tmux new-window -n "${NOTE_TITLE:0:30}" "nvim '$filepath'"
+        else
+            exec nvim "$filepath"
+        fi
+        ;;
+
+    s|S)
+        result=$(find "$VAULT_DIR" -name "*.md" -not -path "*/.obsidian/*" 2>/dev/null \
+            | fzf --preview 'bat --color=always --style=numbers {}' \
+                  --header='  All vaults [Mally / personal / work]  [Enter=popup  Alt+Enter=pane]' \
+                  --reverse --height=60% \
+                  --no-info \
+                  --expect=alt-enter) || true
+        if [[ -n "$result" ]]; then
+            key=$(head -1 <<< "$result")
+            selected=$(tail -n +2 <<< "$result")
+            if [[ -n "$selected" ]]; then
+                if [[ "$key" == "alt-enter" ]]; then
+                    cd_to_vault "$selected"
+                    tmux split-window -h "nvim '$selected'"
+                else
+                    cd_to_vault "$selected"
+                    exec nvim "$selected"
+                fi
+            fi
+        fi
+        ;;
+
+    g|G)
+        result=$(rg --line-number --no-heading --color=always --smart-case \
+                      --glob "*.md" "" "$VAULT_DIR" 2>/dev/null \
+            | fzf --ansi \
+                  --disabled \
+                  --bind "change:reload:rg --line-number --no-heading --color=always --smart-case --glob '*.md' {q} '$VAULT_DIR' 2>/dev/null || true" \
+                  --delimiter=: \
+                  --preview 'bat --color=always --style=numbers --highlight-line {2} {1}' \
+                  --preview-window 'right,60%,+{2}+3/3,~3' \
+                  --header='  Grep notes  [type to search]  [Enter=popup  Alt+Enter=pane]' \
+                  --reverse \
+                  --no-info \
+                  --with-nth=1,3.. \
+                  --expect=alt-enter) || true
+        if [[ -n "$result" ]]; then
+            key=$(head -1 <<< "$result")
+            result_line=$(tail -n +2 <<< "$result")
+            selected=$(echo "$result_line" | awk -F: '{print $1}')
+            if [[ -n "$selected" ]]; then
+                if [[ "$key" == "alt-enter" ]]; then
+                    cd_to_vault "$selected"
+                    tmux split-window -h "nvim '$selected'"
+                else
+                    cd_to_vault "$selected"
+                    exec nvim "$selected"
+                fi
+            fi
+        fi
+        ;;
+
+    d|D)
+        daily_note_input
+
+        if [[ -z "$NOTE_TITLE" ]]; then
+            echo "  No title entered."
+            sleep 1
+            exit 0
+        fi
+
+        filepath=$(create_note "personal" "Daily" "$NOTE_TITLE")
+        cd_to_vault "$filepath"
+        exec nvim "$filepath"
+        ;;
+
+    q|Q)
+        exit 0
+        ;;
+esac

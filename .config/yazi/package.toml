@@ -1,0 +1,7 @@
+[[plugin.deps]]
+use = "mikavilpas/easyjump.yazi:easyjump"
+rev = "0360775"
+hash = "b976709df0f6d3341736f053e87b2b8"
+
+[flavor]
+deps = []

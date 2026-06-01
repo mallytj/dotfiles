@@ -1,0 +1,25 @@
+# Sensitive / auth
+cagent/
+github-copilot/
+nvim/.claude
+nvim/.pi
+gh/hosts.yml
+
+# Cache
+zsh/.zcompcache
+__pycache__/
+*.pyc
+
+# Sub-repos
+nvim/.git
+
+# Generated / heavy
+opencode/
+raycast/
+crossnote/
+uv/
+node_modules/
+
+# OS
+.DS_Store
+*.zwc
